@@ -124,9 +124,13 @@ def poll_current_track(
         logging.warning("Spotify access token was rejected; refreshing it")
         try:
             refreshed = refresh_access_token(sp)
-        except (SpotifyOauthError, RequestException):
+        except SpotifyOauthError as error:
+            # Transport/server failures do not invalidate the cached refresh
+            # token. Let the main loop back off without forcing a new login.
+            if error.error != "invalid_grant":
+                raise
             logging.warning(
-                "Spotify token refresh failed; reauthenticating", exc_info=True
+                "Spotify refresh token was rejected; reauthenticating", exc_info=True
             )
             refreshed = False
 

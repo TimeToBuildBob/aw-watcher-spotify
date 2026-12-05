@@ -100,7 +100,7 @@ class PollingTests(unittest.TestCase):
                 "refresh_token": "revoked"
             }
             expired_spotify.auth_manager.refresh_access_token.side_effect = (
-                watcher_main.SpotifyOauthError("invalid_grant")
+                watcher_main.SpotifyOauthError("revoked", error="invalid_grant")
             )
             cache_seen_by_auth = []
 
@@ -119,6 +119,41 @@ class PollingTests(unittest.TestCase):
             # Idempotent when the cache is already gone.
             with patch.object(watcher_main, "token_cache_path", return_value=cache):
                 watcher_main.clear_token_cache()
+
+
+class RefreshFailureTests(unittest.TestCase):
+    @patch.object(watcher_main, "auth")
+    def test_transient_refresh_errors_preserve_cache_and_propagate(self, auth):
+        import tempfile
+
+        errors = [
+            watcher_main.RequestException("connection timed out"),
+            watcher_main.SpotifyOauthError("server down", error="server_error"),
+            watcher_main.SpotifyOauthError("bad client", error="invalid_client"),
+        ]
+        for error in errors:
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as tmp:
+                cache = os.path.join(tmp, "spotify-token-cache")
+                token = '{"access_token": "expired", "refresh_token": "valid"}'
+                with open(cache, "w") as f:
+                    f.write(token)
+                spotify = Mock()
+                spotify.currently_playing.side_effect = SpotifyException(
+                    401, -1, "expired token"
+                )
+                spotify.auth_manager.get_cached_token.return_value = {
+                    "refresh_token": "valid"
+                }
+                spotify.auth_manager.refresh_access_token.side_effect = error
+                with patch.object(watcher_main, "token_cache_path", return_value=cache):
+                    with self.assertRaises(type(error)) as raised:
+                        watcher_main.poll_current_track(
+                            spotify, "alice", "client-id", "client-secret"
+                        )
+                self.assertIs(raised.exception, error)
+                with open(cache) as f:
+                    self.assertEqual(f.read(), token)
+                auth.assert_not_called()
 
 
 class TrackParsingTests(unittest.TestCase):
