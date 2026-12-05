@@ -117,29 +117,35 @@ def poll_current_track(
 ) -> Tuple[Spotify, Optional[dict]]:
     try:
         return sp, get_current_track(sp)
+    except SpotifyOauthError as error:
+        # spotipy refreshes an expired access token itself before the request,
+        # so a revoked refresh token surfaces here, not as an HTTP 401.
+        # Transport/server failures keep the cached token: back off instead.
+        if error.error != "invalid_grant":
+            raise
+        logging.warning(
+            "Spotify refresh token was rejected; reauthenticating", exc_info=True
+        )
     except SpotifyException as error:
         if error.http_status != 401:
             raise
 
         logging.warning("Spotify access token was rejected; refreshing it")
         try:
-            refreshed = refresh_access_token(sp)
-        except SpotifyOauthError as error:
-            # Transport/server failures do not invalidate the cached refresh
-            # token. Let the main loop back off without forcing a new login.
-            if error.error != "invalid_grant":
+            if refresh_access_token(sp):
+                return sp, get_current_track(sp)
+        except SpotifyOauthError as refresh_error:
+            if refresh_error.error != "invalid_grant":
                 raise
             logging.warning(
                 "Spotify refresh token was rejected; reauthenticating", exc_info=True
             )
-            refreshed = False
 
-        if not refreshed:
-            # The cache still holds the rejected token; a new SpotifyOAuth on
-            # the same file would reuse it and never reach the login flow.
-            clear_token_cache()
-            sp = auth(username, client_id, client_secret)
-        return sp, get_current_track(sp)
+    # The cache still holds the rejected token; a new SpotifyOAuth on the same
+    # file would reuse it and never reach the login flow.
+    clear_token_cache()
+    sp = auth(username, client_id, client_secret)
+    return sp, get_current_track(sp)
 
 
 def load_config():

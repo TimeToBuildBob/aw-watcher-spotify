@@ -121,6 +121,68 @@ class PollingTests(unittest.TestCase):
                 watcher_main.clear_token_cache()
 
 
+class DirectOauthErrorTests(unittest.TestCase):
+    """spotipy refreshes an expired token before the request, so a revoked
+    refresh token arrives as SpotifyOauthError, never as a 401."""
+
+    @patch.object(watcher_main, "clear_token_cache")
+    @patch.object(watcher_main, "auth")
+    def test_invalid_grant_from_the_poll_reauthenticates(self, auth, clear):
+        revoked = Mock()
+        revoked.currently_playing.side_effect = watcher_main.SpotifyOauthError(
+            "revoked", error="invalid_grant"
+        )
+        replacement = Mock()
+        replacement.currently_playing.return_value = {"is_playing": True, "item": {}}
+        auth.return_value = replacement
+
+        returned, track = watcher_main.poll_current_track(
+            revoked, "alice", "client-id", "client-secret"
+        )
+
+        self.assertIs(returned, replacement)
+        self.assertTrue(track["is_playing"])
+        clear.assert_called_once_with()
+        auth.assert_called_once_with("alice", "client-id", "client-secret")
+
+    @patch.object(watcher_main, "clear_token_cache")
+    @patch.object(watcher_main, "auth")
+    def test_transient_oauth_errors_from_the_poll_propagate(self, auth, clear):
+        for code in ("server_error", "invalid_client"):
+            with self.subTest(code=code):
+                spotify = Mock()
+                error = watcher_main.SpotifyOauthError("down", error=code)
+                spotify.currently_playing.side_effect = error
+                with self.assertRaises(watcher_main.SpotifyOauthError) as raised:
+                    watcher_main.poll_current_track(
+                        spotify, "alice", "client-id", "client-secret"
+                    )
+                self.assertIs(raised.exception, error)
+        auth.assert_not_called()
+        clear.assert_not_called()
+
+    @patch.object(watcher_main, "clear_token_cache")
+    @patch.object(watcher_main, "auth")
+    def test_invalid_grant_after_refresh_reauthenticates(self, auth, clear):
+        spotify = Mock()
+        spotify.currently_playing.side_effect = [
+            SpotifyException(401, -1, "expired"),
+            watcher_main.SpotifyOauthError("revoked", error="invalid_grant"),
+        ]
+        spotify.auth_manager.get_cached_token.return_value = {"refresh_token": "r"}
+        replacement = Mock()
+        replacement.currently_playing.return_value = None
+        auth.return_value = replacement
+
+        returned, track = watcher_main.poll_current_track(
+            spotify, "alice", "client-id", "client-secret"
+        )
+
+        self.assertIs(returned, replacement)
+        self.assertIsNone(track)
+        clear.assert_called_once_with()
+
+
 class RefreshFailureTests(unittest.TestCase):
     @patch.object(watcher_main, "auth")
     def test_transient_refresh_errors_preserve_cache_and_propagate(self, auth):
