@@ -205,20 +205,28 @@ def main():
             sp, track = poll_current_track(sp, username, client_id, client_secret)
             # from pprint import pprint
             # pprint(track)
-        except (
-            json.JSONDecodeError,
-            RequestException,
-            SpotifyException,
-            SpotifyOauthError,
-        ) as error:
+        except Exception as error:
             failure_count += 1
             delay = retry_delay(failure_count, poll_time)
-            logging.warning(
-                "Spotify poll failed (%s): %s; retrying in %.1fs",
-                type(error).__name__,
+            if isinstance(
                 error,
-                delay,
-            )
+                (
+                    json.JSONDecodeError,
+                    RequestException,
+                    SpotifyException,
+                    SpotifyOauthError,
+                ),
+            ):
+                logging.warning(
+                    "Spotify poll failed (%s): %s; retrying in %.1fs",
+                    type(error).__name__,
+                    error,
+                    delay,
+                )
+            else:
+                logging.exception(
+                    "Unexpected Spotify poll failure; retrying in %.1fs", delay
+                )
             if (
                 not stale_warning_logged
                 and monotonic() - last_successful_poll >= STALE_WARNING_SECONDS
@@ -228,14 +236,6 @@ def main():
                     STALE_WARNING_SECONDS // 60,
                 )
                 stale_warning_logged = True
-            sleep(delay)
-            continue
-        except Exception:
-            failure_count += 1
-            delay = retry_delay(failure_count, poll_time)
-            logging.exception(
-                "Unexpected Spotify poll failure; retrying in %.1fs", delay
-            )
             sleep(delay)
             continue
 

@@ -156,6 +156,48 @@ class RefreshFailureTests(unittest.TestCase):
                 auth.assert_not_called()
 
 
+class MainLoopTests(unittest.TestCase):
+    def test_stale_warning_covers_all_poll_failures_and_resets_after_success(self):
+        config = {
+            "aw-watcher-spotify": {
+                "username": "alice",
+                "client_id": "client-id",
+                "client_secret": "client-secret",
+                "poll_time": 5.0,
+            }
+        }
+        for error in [watcher_main.RequestException("offline"), KeyError("is_playing")]:
+            with self.subTest(error=error), patch.multiple(
+                watcher_main,
+                setup_logging=Mock(),
+                load_config=Mock(return_value=config),
+                ActivityWatchClient=Mock(),
+                auth=Mock(),
+                print_statusline=Mock(),
+                monotonic=Mock(side_effect=[0, 901, 902, 903, 1804, 1805]),
+                poll_current_track=Mock(
+                    side_effect=[error, error, (Mock(), None), error, error]
+                ),
+            ), patch.object(
+                watcher_main.sys, "argv", ["aw-watcher-spotify"]
+            ), patch.object(
+                watcher_main, "sleep", side_effect=[None] * 4 + [KeyboardInterrupt]
+            ) as sleep, self.assertLogs(
+                level="WARNING"
+            ) as logs:
+                with self.assertRaises(KeyboardInterrupt):
+                    watcher_main.main()
+                stale_warnings = [
+                    line
+                    for line in logs.output
+                    if "No successful Spotify response" in line
+                ]
+                self.assertEqual(len(stale_warnings), 2)
+                self.assertEqual(
+                    [call.args[0] for call in sleep.call_args_list], [5, 10, 5, 5, 10]
+                )
+
+
 class TrackParsingTests(unittest.TestCase):
     def test_ad_without_item_is_not_a_track(self):
         # During ads Spotify reports is_playing with item: null.
