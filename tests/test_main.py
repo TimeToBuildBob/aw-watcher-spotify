@@ -60,8 +60,9 @@ class PollingTests(unittest.TestCase):
         spotify.auth_manager.refresh_access_token.assert_called_once_with("refresh-me")
         self.assertEqual(spotify.currently_playing.call_count, 2)
 
+    @patch.object(watcher_main, "clear_token_cache")
     @patch.object(watcher_main, "auth")
-    def test_poll_reauthenticates_when_no_refresh_token_exists(self, auth):
+    def test_poll_reauthenticates_when_no_refresh_token_exists(self, auth, clear):
         expired_spotify = Mock()
         expired_spotify.currently_playing.side_effect = SpotifyException(
             401, -1, "expired token"
@@ -81,6 +82,43 @@ class PollingTests(unittest.TestCase):
         self.assertIs(returned_spotify, replacement_spotify)
         self.assertTrue(track["is_playing"])
         auth.assert_called_once_with("alice", "client-id", "client-secret")
+        clear.assert_called_once_with()
+
+    @patch.object(watcher_main, "auth")
+    def test_failed_refresh_drops_rejected_cache_before_reauth(self, auth):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = os.path.join(tmp, "spotify-token-cache")
+            with open(cache, "w") as f:
+                f.write('{"access_token": "rejected", "refresh_token": "revoked"}')
+            expired_spotify = Mock()
+            expired_spotify.currently_playing.side_effect = SpotifyException(
+                401, -1, "revoked"
+            )
+            expired_spotify.auth_manager.get_cached_token.return_value = {
+                "refresh_token": "revoked"
+            }
+            expired_spotify.auth_manager.refresh_access_token.side_effect = (
+                watcher_main.SpotifyOauthError("invalid_grant")
+            )
+            cache_seen_by_auth = []
+
+            def fake_auth(*args):
+                cache_seen_by_auth.append(os.path.exists(cache))
+                replacement = Mock()
+                replacement.currently_playing.return_value = None
+                return replacement
+
+            auth.side_effect = fake_auth
+            with patch.object(watcher_main, "token_cache_path", return_value=cache):
+                watcher_main.poll_current_track(
+                    expired_spotify, "alice", "client-id", "client-secret"
+                )
+            self.assertEqual(cache_seen_by_auth, [False])
+            # Idempotent when the cache is already gone.
+            with patch.object(watcher_main, "token_cache_path", return_value=cache):
+                watcher_main.clear_token_cache()
 
 
 class TrackParsingTests(unittest.TestCase):

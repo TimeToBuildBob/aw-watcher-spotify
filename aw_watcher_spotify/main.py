@@ -45,7 +45,7 @@ def get_current_track(sp) -> Optional[dict]:
     return None
 
 
-def song_time(track: dict) -> tuple[int, int]:
+def song_time(track: dict) -> Tuple[int, int]:
     """(minutes, seconds) of playback progress; progress_ms can be null."""
     seconds = int((track.get("progress_ms") or 0) / 1000)
     return seconds // 60, seconds % 60
@@ -73,11 +73,20 @@ def data_from_track(track: dict, sp) -> dict:
     return data
 
 
+def token_cache_path() -> str:
+    return os.path.join(dirs.get_cache_dir("aw-watcher-spotify"), "spotify-token-cache")
+
+
+def clear_token_cache() -> None:
+    """Drop a rejected token so the next auth() reaches the login flow."""
+    try:
+        os.remove(token_cache_path())
+    except FileNotFoundError:
+        pass
+
+
 def auth(username: str, client_id: str, client_secret: str) -> Spotify:
-    cache_path = os.path.join(
-        dirs.get_cache_dir("aw-watcher-spotify"), "spotify-token-cache"
-    )
-    cache_handler = CacheFileHandler(cache_path=cache_path)
+    cache_handler = CacheFileHandler(cache_path=token_cache_path())
     auth_manager = SpotifyOAuth(
         client_id=client_id,
         client_secret=client_secret,
@@ -122,6 +131,9 @@ def poll_current_track(
             refreshed = False
 
         if not refreshed:
+            # The cache still holds the rejected token; a new SpotifyOAuth on
+            # the same file would reuse it and never reach the login flow.
+            clear_token_cache()
             sp = auth(username, client_id, client_secret)
         return sp, get_current_track(sp)
 
